@@ -616,7 +616,8 @@ def _make_app():
         q = request.args.get("q", "")
         source = request.args.get("source", "all")
         limit = int(request.args.get("limit", 100))
-        return jsonify(local_search.search_index(q=q, source=source, limit=limit))
+        sort = request.args.get("sort", "recent")
+        return jsonify(local_search.search_index(q=q, source=source, limit=limit, sort=sort))
 
     @app.route("/api/local/reindex", methods=["POST"])
     def api_local_reindex():

@@ -108,6 +108,65 @@ def _domain_of(url):
         return ""
 
 
+def _norm_url(url):
+    """Page identity for history: drop #fragment always, and ?query for Google Docs/Drive
+    (where ?slide=... etc. only changes the anchor, not the document)."""
+    try:
+        p = urlparse(url)
+    except Exception:
+        return url
+    host = (p.netloc or "").lower()
+    keep_query = not (host.endswith("docs.google.com") or host.endswith("drive.google.com"))
+    base = f"{p.scheme}://{p.netloc}{p.path}"
+    return base + (f"?{p.query}" if keep_query and p.query else "")
+
+
+def _is_noise_url(url):
+    """Auth/redirect plumbing that is never something you want to find."""
+    try:
+        p = urlparse(url)
+    except Exception:
+        return False
+    host, path = (p.netloc or "").lower(), p.path or ""
+    if path.endswith("/oauth/authorize") or path.endswith("/login/token/redirect"):
+        return True
+    return host.endswith("google.com") and path == "/url"
+
+
+def _is_generic_title(title, url):
+    t = (title or "").strip().lower()
+    return (not t) or t == _domain_of(url).lower() or t == (url or "").lower()
+
+
+def _merge_hist(a, b, additive):
+    """Merge two history dicts {title, uri, mtime, vc, profile} for the same page.
+    additive=True sums visit counts (distinct URLs of one page); False takes the max (re-sync)."""
+    newer, older = (a, b) if a["mtime"] >= b["mtime"] else (b, a)
+    out = dict(newer)
+    if _is_generic_title(newer["title"], newer["uri"]) and not _is_generic_title(older["title"], older["uri"]):
+        out["title"] = older["title"]
+    out["vc"] = (a["vc"] + b["vc"]) if additive else max(a["vc"], b["vc"])
+    return out
+
+
+def _history_item(nurl, d):
+    domain = _domain_of(d["uri"])
+    title = (d["title"] or "").strip() or domain or d["uri"]
+    vc = int(d["vc"] or 1)
+    return {
+        "id": _make_id("chrome_history", nurl),
+        "source": "chrome_history",
+        "kind": "history",
+        "title": title[:240],
+        "uri_or_path": d["uri"],
+        "subtitle": f"{domain} · {vc} visit{'s' if vc != 1 else ''} ({d.get('profile', '')})",
+        "snippet_text": f"{title} {domain} {_human_tokens(d['uri'])}",
+        "mtime": d["mtime"],
+        "size_bytes": 0,
+        "extra_json": json.dumps({"profile": d.get("profile", ""), "visit_count": vc, "domain": domain}),
+    }
+
+
 def _extract_html_text(path, max_chars=6000):
     try:
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
@@ -228,10 +287,12 @@ def _fetch_chrome_open_tabs():
         return None
 
 
-def _fetch_chrome_history_and_bookmarks(max_history_per_profile=2000):
+def _fetch_chrome_history_and_bookmarks(max_history_per_profile=1_000_000):
+    """Returns (bookmark_items, history_map) where history_map is {normalized_url: page dict}."""
     items_by_id = {}
+    history_map = {}
     if not os.path.isdir(CHROME_BASE):
-        return []
+        return [], {}
 
     profiles = ["Default"] + sorted(
         d for d in os.listdir(CHROME_BASE)
@@ -256,8 +317,10 @@ def _fetch_chrome_history_and_bookmarks(max_history_per_profile=2000):
                         url = (node.get("url") or "").strip()
                         if url and not url.startswith("javascript:"):
                             domain = _domain_of(url)
-                            raw_ts = int(node.get("date_last_used") or node.get("date_added") or 0)
-                            ts = (raw_ts / 1_000_000 - WEBKIT_EPOCH_OFFSET) if raw_ts > 0 else time.time()
+                            # Chrome stores never-opened bookmarks as date_last_used "0" (a truthy
+                            # string), so test the integer value, then fall back to date_added.
+                            raw_ts = int(node.get("date_last_used") or 0) or int(node.get("date_added") or 0)
+                            ts = (raw_ts / 1_000_000 - WEBKIT_EPOCH_OFFSET) if raw_ts > 0 else 0.0
                             iid = _make_id("chrome_history", f"bm:{url}")
                             items_by_id[iid] = {
                                 "id": iid,
@@ -302,29 +365,13 @@ def _fetch_chrome_history_and_bookmarks(max_history_per_profile=2000):
                 for url, title, vcount, last_vt in cur.fetchall():
                     if not url or url.startswith(("chrome://", "chrome-extension://", "about:")):
                         continue
-                    domain = _domain_of(url)
-                    clean_title = (title or "").strip() or domain or url
-                    ts = max(0.0, (int(last_vt) / 1_000_000) - WEBKIT_EPOCH_OFFSET)
-                    iid = _make_id("chrome_history", url)
-                    existing = items_by_id.get(iid)
-                    if existing and existing["mtime"] >= ts:
+                    if _is_noise_url(url):
                         continue
-                    items_by_id[iid] = {
-                        "id": iid,
-                        "source": "chrome_history",
-                        "kind": "history",
-                        "title": clean_title[:240],
-                        "uri_or_path": url,
-                        "subtitle": f"{domain} · {vcount} visit{'s' if vcount != 1 else ''} ({prof})",
-                        "snippet_text": f"{clean_title} {domain} {_human_tokens(url)}",
-                        "mtime": ts,
-                        "size_bytes": 0,
-                        "extra_json": json.dumps({
-                            "profile": prof,
-                            "visit_count": int(vcount or 1),
-                            "domain": domain,
-                        }),
-                    }
+                    ts = max(0.0, (int(last_vt) / 1_000_000) - WEBKIT_EPOCH_OFFSET)
+                    d = {"title": (title or "").strip(), "uri": url, "mtime": ts,
+                         "vc": int(vcount or 1), "profile": prof}
+                    nurl = _norm_url(url)
+                    history_map[nurl] = _merge_hist(history_map[nurl], d, True) if nurl in history_map else d
                 hconn.close()
             except Exception:
                 pass
@@ -334,7 +381,7 @@ def _fetch_chrome_history_and_bookmarks(max_history_per_profile=2000):
                 except OSError:
                     pass
 
-    return list(items_by_id.values())
+    return list(items_by_id.values()), history_map
 
 
 def _walk_roots():
@@ -375,62 +422,89 @@ def _classify_kind(path, ext):
     return ext.lstrip(".") or "file"
 
 
+def _insert_items(cur, items):
+    cur.executemany(
+        """
+        INSERT OR REPLACE INTO items
+        (id, source, kind, title, uri_or_path, subtitle, snippet_text, mtime, size_bytes, extra_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        [(it["id"], it["source"], it["kind"], it["title"], it["uri_or_path"], it["subtitle"],
+          it["snippet_text"], it["mtime"], it["size_bytes"], it["extra_json"]) for it in items],
+    )
+    cur.executemany(
+        """
+        INSERT INTO items_fts (id, source, title, subtitle, uri_or_path, snippet_text)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        [(it["id"], it["source"], it["title"], it["subtitle"], it["uri_or_path"], it["snippet_text"])
+         for it in items],
+    )
+
+
+def _refresh_tabs(cur):
+    """Replace open-tab rows with the live Chrome tabs. A tab inherits its real title and
+    last-visit time from history for the same page (tabs often report just the hostname).
+    Returns the tab count, or None when Chrome could not be read (cached tabs are kept)."""
+    tabs = _fetch_chrome_open_tabs()
+    if tabs is None:
+        return None
+    for it in tabs:
+        row = cur.execute(
+            "SELECT title, mtime FROM items WHERE id = ?",
+            (_make_id("chrome_history", _norm_url(it["uri_or_path"])),),
+        ).fetchone()
+        if row:
+            if _is_generic_title(it["title"], it["uri_or_path"]) and not _is_generic_title(row["title"], it["uri_or_path"]):
+                it["title"] = row["title"]
+                it["snippet_text"] = f"{row['title']} {_domain_of(it['uri_or_path'])} {_human_tokens(it['uri_or_path'])}"
+            it["mtime"] = row["mtime"]
+    cur.execute("DELETE FROM items WHERE source = 'chrome_tab'")
+    cur.execute("DELETE FROM items_fts WHERE source = 'chrome_tab'")
+    _insert_items(cur, tabs)
+    cur.execute("INSERT OR REPLACE INTO meta (key, val) VALUES ('last_tabs_sync_epoch', ?)", (str(time.time()),))
+    return len(tabs)
+
+
 def sync_index(force=False, tabs_only=False):
-    """Synchronize open Chrome tabs, Chrome history/bookmarks, Downloads, and CoCo folders."""
+    """Synchronize Chrome history/bookmarks, open tabs, Downloads, and CoCo folders."""
     t0 = time.time()
     conn = _conn()
     cur = conn.cursor()
 
-    # 1. Refresh live Chrome open tabs (preserve cached tabs if osascript returns None)
-    tabs = _fetch_chrome_open_tabs()
-    if tabs is not None:
-        cur.execute("DELETE FROM items WHERE source = 'chrome_tab'")
-        cur.execute("DELETE FROM items_fts WHERE source = 'chrome_tab'")
-        for it in tabs:
-            cur.execute(
-                """
-                INSERT OR REPLACE INTO items
-                (id, source, kind, title, uri_or_path, subtitle, snippet_text, mtime, size_bytes, extra_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (it["id"], it["source"], it["kind"], it["title"], it["uri_or_path"],
-                 it["subtitle"], it["snippet_text"], it["mtime"], it["size_bytes"], it["extra_json"]),
-            )
-            cur.execute(
-                """
-                INSERT INTO items_fts (id, source, title, subtitle, uri_or_path, snippet_text)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (it["id"], it["source"], it["title"], it["subtitle"], it["uri_or_path"], it["snippet_text"]),
-            )
-        cur.execute("INSERT OR REPLACE INTO meta (key, val) VALUES ('last_tabs_sync_epoch', ?)", (str(time.time()),))
-
     if tabs_only:
+        n_tabs = _refresh_tabs(cur)
         conn.commit()
         conn.close()
-        return {"tabs": len(tabs) if tabs is not None else -1, "elapsed_ms": int((time.time() - t0) * 1000)}
+        return {"tabs": n_tabs if n_tabs is not None else -1, "elapsed_ms": int((time.time() - t0) * 1000)}
 
-    # 2. Refresh Chrome History & Bookmarks
-    hist_items = _fetch_chrome_history_and_bookmarks()
+    # 1. Chrome History & Bookmarks. History ACCUMULATES (Chrome keeps only ~90 days) and is
+    #    one row per page: fresh Chrome data is merged over what we already hold, re-keying
+    #    older rows to the normalized URL so duplicates (slide anchors, #fragments) collapse.
+    #    Bookmarks are authoritative and replaced wholesale.
+    bookmarks, fresh = _fetch_chrome_history_and_bookmarks()
+    merged = {}
+    for title, uri, mt, ex in cur.execute(
+        "SELECT title, uri_or_path, mtime, extra_json FROM items WHERE source = 'chrome_history' AND kind = 'history'"
+    ).fetchall():
+        if _is_noise_url(uri):
+            continue
+        try:
+            e = json.loads(ex or "{}")
+        except Exception:
+            e = {}
+        d = {"title": title, "uri": uri, "mtime": mt, "vc": int(e.get("visit_count") or 1),
+             "profile": e.get("profile", "")}
+        nurl = _norm_url(uri)
+        merged[nurl] = _merge_hist(merged[nurl], d, True) if nurl in merged else d
+    for nurl, d in fresh.items():
+        merged[nurl] = _merge_hist(merged[nurl], d, False) if nurl in merged else d
     cur.execute("DELETE FROM items WHERE source = 'chrome_history'")
     cur.execute("DELETE FROM items_fts WHERE source = 'chrome_history'")
-    for it in hist_items:
-        cur.execute(
-            """
-            INSERT OR REPLACE INTO items
-            (id, source, kind, title, uri_or_path, subtitle, snippet_text, mtime, size_bytes, extra_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (it["id"], it["source"], it["kind"], it["title"], it["uri_or_path"],
-             it["subtitle"], it["snippet_text"], it["mtime"], it["size_bytes"], it["extra_json"]),
-        )
-        cur.execute(
-            """
-            INSERT INTO items_fts (id, source, title, subtitle, uri_or_path, snippet_text)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (it["id"], it["source"], it["title"], it["subtitle"], it["uri_or_path"], it["snippet_text"]),
-        )
+    _insert_items(cur, bookmarks + [_history_item(n, d) for n, d in merged.items()])
+
+    # 2. Open tabs (after history, so they can borrow titles and last-visit times from it)
+    _refresh_tabs(cur)
 
     # 3. Incremental walk of Downloads + CoCo folders
     existing_files = {}
@@ -567,11 +641,15 @@ def _get_counts(conn):
     }
 
 
-def _build_fts_query(q):
-    tokens = re.findall(r"[a-zA-Z0-9]+", (q or "").lower())
+def _fts_tokens(q):
+    return re.findall(r"[a-zA-Z0-9]+", (q or "").lower())[:10]
+
+
+def _build_fts_query(q, op="AND"):
+    tokens = _fts_tokens(q)
     if not tokens:
         return ""
-    return " AND ".join(f'"{t}"*' for t in tokens[:10])
+    return f" {op} ".join(f'"{t}"*' for t in tokens)
 
 
 def _source_where(source):
@@ -582,7 +660,7 @@ def _source_where(source):
     return "i.source = ?", (source,)
 
 
-def search_index(q="", source="all", limit=100):
+def search_index(q="", source="all", limit=100, sort="recent"):
     conn = _conn()
     cur = conn.cursor()
     cur.execute("SELECT val FROM meta WHERE key = 'last_sync_epoch'")
@@ -603,14 +681,13 @@ def search_index(q="", source="all", limit=100):
     counts = _get_counts(conn)
 
     where_sql, where_params = _source_where(source)
-    fts_q = _build_fts_query(q)
+    recent = (sort or "recent") != "relevance"
     results = []
+    cols = "i.id, i.source, i.kind, i.title, i.uri_or_path, i.subtitle, i.mtime, i.size_bytes, i.extra_json"
 
-    if fts_q:
+    def fts(match_q, order, n, skip_ids):
         sql = f"""
-            SELECT
-                i.id, i.source, i.kind, i.title, i.uri_or_path, i.subtitle,
-                i.mtime, i.size_bytes, i.extra_json,
+            SELECT {cols},
                 snippet(items_fts, 5, '<mark>', '</mark>', ' … ', 28) AS match_snippet,
                 bm25(items_fts, 12.0, 4.0, 3.0, 1.0)
                   + CASE WHEN i.source = 'chrome_tab' THEN -8.0
@@ -620,62 +697,81 @@ def search_index(q="", source="all", limit=100):
             FROM items_fts
             JOIN items i ON i.id = items_fts.id
             WHERE items_fts MATCH ? AND {where_sql}
-            ORDER BY rank_score ASC, i.mtime DESC
+            ORDER BY {order}
             LIMIT ?
         """
         try:
-            cur.execute(sql, (fts_q, *where_params, int(limit)))
-            for r in cur.fetchall():
-                results.append(_row_to_dict(r))
+            rows = cur.execute(sql, (match_q, *where_params, int(n))).fetchall()
         except sqlite3.OperationalError:
-            results = []
+            return []
+        return [r for r in rows if r["id"] not in skip_ids]
 
-        # Fallback substring search if FTS returned nothing
+    tokens = _fts_tokens(q)
+    if tokens:
+        order = "i.mtime DESC, rank_score ASC" if recent else "rank_score ASC, i.mtime DESC"
+        for r in fts(_build_fts_query(q, "AND"), order, limit, set()):
+            results.append(_row_to_dict(r, "all"))
+
+        # Partial matches (tagged "any"): pages whose TITLE has any of the words (a few), and,
+        # when exact matches are scarce, any-word matches anywhere. In Recent mode the title
+        # partials interleave by date so a page you viewed this morning is not buried; in
+        # Relevance mode they follow the exact matches.
+        if len(tokens) > 1:
+            seen = {r["id"] for r in results}
+            any_terms = " OR ".join(f'"{t}"*' for t in tokens)
+            title_part = [_row_to_dict(r, "any") for r in
+                          fts(f"title : ({any_terms})", "i.mtime DESC" if recent else "rank_score ASC", 8, seen)]
+            seen |= {r["id"] for r in title_part}
+            wide = []
+            if len(results) + len(title_part) < 10:
+                wide = [_row_to_dict(r, "any") for r in fts(_build_fts_query(q, "OR"), "rank_score ASC", 60, seen)]
+                if recent:
+                    wide.sort(key=lambda r: -r["mtime"])
+            if recent:
+                results = sorted(results + title_part, key=lambda r: -r["mtime"])
+            else:
+                results = results + title_part
+            results.extend(wide[: max(0, int(limit) - len(results))])
+
         if not results:
             like_pat = f"%{q.strip()}%"
-            cur.execute(
+            for r in cur.execute(
                 f"""
-                SELECT i.id, i.source, i.kind, i.title, i.uri_or_path, i.subtitle,
-                       i.mtime, i.size_bytes, i.extra_json,
-                       substr(i.snippet_text, 1, 220) AS match_snippet
+                SELECT {cols}, substr(i.snippet_text, 1, 220) AS match_snippet
                 FROM items i
-                WHERE (i.title LIKE ? OR i.uri_or_path LIKE ? OR i.snippet_text LIKE ?)
-                  AND {where_sql}
-                ORDER BY CASE WHEN i.source = 'chrome_tab' THEN 0 ELSE 1 END, i.mtime DESC
+                WHERE (i.title LIKE ? OR i.uri_or_path LIKE ? OR i.snippet_text LIKE ?) AND {where_sql}
+                ORDER BY i.mtime DESC
                 LIMIT ?
                 """,
                 (like_pat, like_pat, like_pat, *where_params, int(limit)),
-            )
-            for r in cur.fetchall():
-                results.append(_row_to_dict(r))
+            ).fetchall():
+                results.append(_row_to_dict(r, "all"))
     else:
-        # Empty query: show open tabs first (when source=all or chrome_tab), then most recent items
-        cur.execute(
+        # Empty query: everything, most recently viewed/updated first.
+        for r in cur.execute(
             f"""
-            SELECT i.id, i.source, i.kind, i.title, i.uri_or_path, i.subtitle,
-                   i.mtime, i.size_bytes, i.extra_json,
-                   substr(i.snippet_text, 1, 200) AS match_snippet
+            SELECT {cols}, substr(i.snippet_text, 1, 200) AS match_snippet
             FROM items i
             WHERE {where_sql}
-            ORDER BY CASE WHEN i.source = 'chrome_tab' THEN 0 ELSE 1 END, i.mtime DESC
+            ORDER BY i.mtime DESC
             LIMIT ?
             """,
             (*where_params, int(limit)),
-        )
-        for r in cur.fetchall():
-            results.append(_row_to_dict(r))
+        ).fetchall():
+            results.append(_row_to_dict(r, "all"))
 
     conn.close()
     return {
         "query": q or "",
         "source": source or "all",
+        "sort": "recent" if recent else "relevance",
         "last_sync": last_sync_str,
         "counts": counts,
         "results": results,
     }
 
 
-def _row_to_dict(r):
+def _row_to_dict(r, match="all"):
     try:
         extra = json.loads(r["extra_json"] or "{}")
     except Exception:
@@ -691,6 +787,7 @@ def _row_to_dict(r):
         "mtime_str": time.strftime("%Y-%m-%d %H:%M", time.localtime(r["mtime"])) if r["mtime"] else "",
         "size_bytes": r["size_bytes"],
         "snippet": r["match_snippet"] or "",
+        "match": match,
         "extra": extra,
     }
 

@@ -2,6 +2,33 @@
 
 All notable changes to guppi-platform are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
+## [3.33.2] — 2026-11-05
+
+### Changed — Search is the landing tab, sorts by last viewed, and finds more (PLAT-63, PLAT-64)
+
+**Why.** A Google Slides deck titled "Workflows Product Overview" did not turn up for "cortex
+workflows": every word had to match, the title lacked "cortex", and the deck sat as 18 near-duplicate
+history rows (one per slide anchor) under noisier results.
+
+- **UI:** Search is the first tab and the default view. A sort control orders results by **last
+  viewed / updated** (default) or best match; Wheel artifacts are merged into that order.
+- **Any-word fallback:** exact (all-words) matches come first; pages whose title has any of your words
+  are added and tagged `partial`. In Recent order they interleave by date.
+- **One row per page:** history is keyed on the normalized URL (no `#fragment`; no `?query` on Google
+  Docs/Drive), visit counts summed, and the best title kept. Auth/redirect plumbing
+  (`/oauth/authorize`, Okta token redirects, `google.com/url`) is dropped. 9.4k history rows became 5.0k pages.
+- **Open tabs** inherit the real title and last-visit time from history (5 of 88 showed only the hostname).
+- **History accumulates** instead of being replaced by the newest 2,000 pages per profile. Chrome keeps
+  only ~90 days, so the index outlives it; older pages cannot be recovered, and bookmarks reach back further.
+
+### Fixed
+- Bookmarks Chrome has never opened store `date_last_used` as the truthy string `"0"`, so they were
+  stamped with the sync time (1,940 of 2,204). They now use date added, or sort last when unknown.
+- A search for any word of a multi-word query no longer returns nothing when an exact match is scarce.
+
+### Notes
+- Titles, URLs and extracted text only: slide and page bodies are not searched. No schema change.
+
 ## [3.33.1] — 2026-10-29
 
 ### Changed — local search index refreshes once a day, not on every Search open (PLAT-63)

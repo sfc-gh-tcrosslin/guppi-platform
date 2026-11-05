@@ -1,4 +1,4 @@
-# guppi-platform v3.33.1
+# guppi-platform v3.33.2
 
 **Guppi** — an AI Lifecycle Platform on Snowflake. One ARTIFACTS table is the source of truth; every initiative, research synthesis, app, model, narrative, defect, incident, audit, and widget lives in the wheel. A second database — the **RSI engine** (Level 9 · Recursion) — improves what the wheel builds, on a gated, domain-agnostic loop. Levels 2–9 of the CoCo Maturity Model.
 
@@ -15,7 +15,7 @@ Includes:
 - **TARS** — independent trust auditor (writes AUDIT artifacts)
 - **The Bond** — the episodic-memory organ of the AILC: an append-only, co-created log of moments (`THE_BOND` database). Empty on install, private by default.
 - **RSI engine** — the Level 9 (Recursion) capability: a gated, domain/metric-agnostic loop (`RSI_LOOP` / `RSI_ONBOARD`) that improves the artifacts the wheel builds. Separate `GUPPI_RSI_ENGINE` database; **delegation-grade today, net-positive gated on held-out proof**. See the `rsi` skill.
-- **GUPPI viewer** — Flask app rendering Command Center, Flywheel, Outcomes and **Search** from `localhost:8888` (loopback only). Search is one box over open Chrome tabs, Chrome history/bookmarks, `~/Downloads`, your CoCo folders and Wheel artifacts, backed by a local SQLite FTS5 index (`~/.snowflake/cortex/guppi_local_index.db`, never in git).
+- **GUPPI viewer** — Flask app rendering Command Center, Flywheel, Outcomes and **Search** from `localhost:8888` (loopback only). Search (the default tab) is one box over open Chrome tabs, Chrome history/bookmarks, `~/Downloads`, your CoCo folders and Wheel artifacts, sorted by last viewed/updated, backed by a local SQLite FTS5 index (`~/.snowflake/cortex/guppi_local_index.db`, never in git).
 
 ## Lifecycle
 

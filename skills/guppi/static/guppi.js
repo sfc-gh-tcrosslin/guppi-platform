@@ -582,7 +582,7 @@
   }
 
   /* ---------- Unified Local + Wheel Search ---------- */
-  var LS_STATE = { source: "all", q: "", timer: null, loaded: false, snapshotItems: null, counts: {}, lastSync: "—" };
+  var LS_STATE = { sort: "recent", source: "all", q: "", timer: null, loaded: false, snapshotItems: null, counts: {}, lastSync: "—" };
   var SRC_LABELS = {
     chrome_tab: "OPEN TAB",
     chrome_history: "CHROME",
@@ -610,6 +610,13 @@
     }
     return String(t);
   }
+  function wheelEpoch(s) {
+    var t = s ? Date.parse(String(s).replace(" ", "T")) : NaN;
+    return isNaN(t) ? 0 : t / 1000;
+  }
+  function sortRecent(items) {
+    return items.slice().sort(function (a, b) { return (b.mtime || 0) - (a.mtime || 0); });
+  }
   function searchWheelArtifacts(q, limit) {
     var all = (DATA && DATA.flywheel) ? DATA.flywheel : [];
     var ql = (q || "").trim().toLowerCase();
@@ -630,6 +637,7 @@
         uri_or_path: a.id,
         subtitle: (a.type || "") + " · stage " + (a.stage || "—") + (a.product_id ? " · " + a.product_id : ""),
         mtime_str: a.updated || a.created || "",
+        mtime: wheelEpoch(a.updated || a.created),
         size_bytes: 0,
         snippet: tStr ? ("Tags: " + tStr) : "",
         extra: { artifact_id: a.id, artifact_type: a.type }
@@ -687,6 +695,7 @@
         +   '<div class="ls-head">'
         +     '<span class="chip src-' + esc(it.source) + '">' + esc(srcLbl) + '</span>'
         +     (it.kind ? '<span class="chip kind-chip">' + esc(it.kind) + '</span>' : '')
+        +     (it.match === 'any' ? '<span class="chip kind-chip" title="Matches some, not all, of your words">partial</span>' : '')
         +     '<span class="ls-title">' + esc(it.title) + '</span>'
         +   '</div>'
         +   '<div class="ls-sub">' + metaParts.join(" &middot; ") + '</div>'
@@ -702,7 +711,8 @@
     LS_STATE.q = q;
     if (src === "wheel") {
       updateSearchCounts(LS_STATE.counts);
-      renderSearchItems(searchWheelArtifacts(q, 100), LS_STATE.lastSync);
+      var wl = searchWheelArtifacts(q, 100);
+      renderSearchItems(LS_STATE.sort === "recent" ? sortRecent(wl) : wl, LS_STATE.lastSync);
       return;
     }
     if (!LIVE) {
@@ -721,13 +731,23 @@
         var hay = ((it.title || "") + " " + (it.subtitle || "") + " " + (it.uri_or_path || "") + " " + (it.snippet || "")).toLowerCase();
         return terms.every(function (t) { return hay.indexOf(t) >= 0; });
       });
+      if (terms.length > 1) {
+        var seenIds = {}; filtered.forEach(function (it) { seenIds[it.id] = 1; });
+        (snap.results || []).forEach(function (it) {
+          if (seenIds[it.id]) return;
+          if (src !== "all" && !(src === "downloads" ? (it.source === "downloads" || String(it.uri_or_path || "").indexOf("/Downloads/") >= 0) : it.source === src)) return;
+          var title = String(it.title || "").toLowerCase();
+          if (terms.some(function (t) { return title.indexOf(t) >= 0; })) filtered.push(Object.assign({}, it, { match: "any" }));
+        });
+      }
       if (src === "all" && q) {
         filtered = filtered.concat(searchWheelArtifacts(q, 25));
       }
+      if (LS_STATE.sort === "recent") filtered = sortRecent(filtered);
       renderSearchItems(filtered.slice(0, 120), LS_STATE.lastSync);
       return;
     }
-    fetch("/api/local/search?q=" + encodeURIComponent(q) + "&source=" + encodeURIComponent(src) + "&limit=100")
+    fetch("/api/local/search?q=" + encodeURIComponent(q) + "&source=" + encodeURIComponent(src) + "&sort=" + encodeURIComponent(LS_STATE.sort) + "&limit=100")
       .then(function (r) { return r.json(); })
       .then(function (d) {
         LS_STATE.counts = d.counts || {};
@@ -737,6 +757,7 @@
         if (src === "all" && q) {
           items = items.concat(searchWheelArtifacts(q, 25));
         }
+        if (LS_STATE.sort === "recent") items = sortRecent(items);
         renderSearchItems(items, LS_STATE.lastSync);
       })
       .catch(function (e) {
@@ -834,6 +855,8 @@
         runLocalSearch();
       });
     }
+    var lsSort = $("#ls-sort");
+    if (lsSort) lsSort.addEventListener("change", function () { LS_STATE.sort = lsSort.value; runLocalSearch(); });
     var lsReindex = $("#ls-reindex");
     if (lsReindex) lsReindex.addEventListener("click", triggerReindex);
     Array.prototype.forEach.call(document.querySelectorAll("#ls-sources .tab"), function (b) {
@@ -878,5 +901,5 @@
     });
   }
 
-  wire(); load();
+  wire(); load(); renderSearch();
 })();

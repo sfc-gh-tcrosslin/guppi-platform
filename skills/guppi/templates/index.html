@@ -21,16 +21,16 @@
 </div>
 
 <div class="global-tabs">
-  <button class="global-tab active" data-view="command">Command Center</button>
+  <button class="global-tab active" data-view="search">Search <span class="tab-kbd">/</span></button>
+  <button class="global-tab" data-view="command">Command Center</button>
   <button class="global-tab" data-view="classic">Classic (SDLC)</button>
   <button class="global-tab" data-view="ailc">AILC</button>
   <button class="global-tab" data-view="outcomes">Outcomes</button>
   <button class="global-tab" data-view="wheel">The Wheel</button>
-  <button class="global-tab" data-view="search">Search <span class="tab-kbd">/</span></button>
 </div>
 
 <!-- COMMAND CENTER -->
-<section id="view-command" class="view active">
+<section id="view-command" class="view">
   <div class="kpis" id="kpis"></div>
   <div class="section-note">The KPI landing. Classic is the "before" SDLC lens; AILC is the wheel — drill any initiative to the full detail of its stories, research, narratives, and audits.</div>
   <div id="command-products"></div>
@@ -67,13 +67,17 @@
 </section>
 
 <!-- LOCAL + WHEEL SEARCH -->
-<section id="view-search" class="view">
+<section id="view-search" class="view active">
   <div class="section-note">Unified local SQLite FTS5 cache across <b>open Chrome tabs</b>, <b>Chrome history &amp; bookmarks</b>, <b>~/Downloads</b> (HTML decks, PDFs, project folders), <b>~/.snowflake/cortex</b> (skills, plugins, workspace), and <b>GuppiWheel artifacts</b>. Press <code>/</code> anywhere to jump here.</div>
   <div class="ls-toolbar">
     <div class="ls-input-wrap">
       <input id="ls-query" type="search" placeholder="Search open Chrome tabs, browser history, Downloads decks, CoCo skills &amp; files, Wheel artifacts…" autocomplete="off">
       <button class="ls-clear" id="ls-clear" title="Clear search">&times;</button>
     </div>
+    <select id="ls-sort" class="ls-sort" title="Order of results">
+      <option value="recent" selected>Sort: Last viewed / updated</option>
+      <option value="relevance">Sort: Best match</option>
+    </select>
     <button class="btn" id="ls-reindex" title="Re-scan Chrome tabs, history, Downloads, and CoCo folders">&#8635; Re-index</button>
   </div>
   <div class="ls-bar">
